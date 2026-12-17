@@ -23,6 +23,7 @@ services:
     # Prevents processes inside the container from escalating their privileges via setuid or setgid binaries on docker runtime
       - no-new-privileges:true
     environment:
+      - RETAIL_CART_PERSISTENCE_PROVIDER=in-memory
       - SPRING_PROFILES_ACTIVE=prod
       - SPRING_DATA_REDIS_HOST=carts-redis
       - SPRING_DATA_REDIS_PORT=6379
@@ -42,7 +43,7 @@ services:
     ports:
       - 8082:8080
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8082/actuator/health || exit 1"]
+      test: ["CMD", "curl", "-f", "http://localhost:8080/actuator/health || exit 1"]
       interval: 10s
       timeout: 10s
       retries: 3
@@ -158,6 +159,7 @@ services:
     environment:
       - RETAIL_CHECKOUT_PERSISTENCE_PROVIDER=redis
       - RETAIL_CHECKOUT_PERSISTENCE_REDIS_URL=redis://checkout-redis:6379
+      - RETAIL_CHECKOUT_ENDPOINTS_ORDERS=http://orders:8080
     ports:
       - "8005:8080"
     healthcheck:
@@ -294,7 +296,11 @@ services:
     environment:
       - JAVA_OPTS=-XX:MaxRAMPercentage=75.0 -Djava.security.egd=file:/dev/urandom
       - SERVER_TOMCAT_ACCESSLOG_ENABLED=true
-      - SPRING_PROFILES_ACTIVE=prod
+      - RETAIL_UI_SEARCH_ENABLED=${SEARCH_ENABLED:-false}
+      - RETAIL_UI_ENDPOINTS_CATALOG=http://catalog:8080
+      - RETAIL_UI_ENDPOINTS_CARTS=http://carts:8080
+      - RETAIL_UI_ENDPOINTS_ORDERS=http://orders:8080
+      - RETAIL_UI_ENDPOINTS_CHECKOUT=http://checkout:8080
     ports:
       - "8888:8080"
     healthcheck:

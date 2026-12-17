@@ -10,7 +10,7 @@ trigger:
       - .azure-pipelines/catalog-ci.yml
 
 pool:
-  vmImage: 'ubuntu-latest'
+  vmImage: 'ubuntu-24.04'
 
 variables:
   WORKING_DIR: 'src/catalog'
@@ -182,7 +182,7 @@ stages:
   # =============================================================
   # STAGE Package & Release (dev, staging, main)
   # =============================================================
-  - stage: BuildAndRelease
+  - stage: BuildAndPush
     displayName: 'Package & Release Container'
     dependsOn: Validate
      # Only run if Stage 1 passes AND the commit is directly on the dev/staging/main branch
@@ -269,3 +269,16 @@ stages:
             tags: |
               $(Build.SourceVersion)
               $(Build.SourceBranchName)
+
+
+  - stage: UpdateGitOps
+    displayName: 'Update GitOps Manifest'
+    dependsOn: BuildAndPush
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    variables:
+      - group: retail-gitops-secrets
+    jobs:
+      - template: templates/update-gitops-tag.yml
+        parameters:
+          serviceName: '$(IMAGE_REPOSITORY)'
+          imageTag: '$(Build.SourceVersion)'

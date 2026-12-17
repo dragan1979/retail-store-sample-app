@@ -1,0 +1,154 @@
+# This Azure Pipelines YAML job updates a service's imageTag in your GitOps repository
+# (retail-gitops) so GitOps controllers (such as Argo CD) can roll out the new container version
+
+
+# When two CI jobs run concurrently—one bumping cart and one bumping catalog in apps/retail-store/values.yaml—both clone the same initial commit (A), make their local commit, and race to push to main. The first push wins; the second push gets rejected and triggers git pull --rebase inside your retry loop.
+
+# 1. Starting State (apps/retail-store/values.yaml at Commit A)
+# Both jobs clone main when values.yaml looks like this:
+
+
+# services:
+#   cart:
+#     imageTag: "1.0.0"
+#   catalog:
+#     imageTag: "1.0.0"
+# 2. Step-by-Step Race Timeline
+# Both jobs commit locally on top of A:
+
+# Job 1 (cart): Creates local commit B changing cart.imageTag to "1.0.1".
+
+# Job 2 (catalog): Creates local commit C changing catalog.imageTag to "1.0.2".
+
+# Job 1 pushes first (A -> B):
+
+# Remote origin/main moves from A to B. Job 1 exits 0.
+
+# Job 2's first push is rejected (! [rejected] HEAD -> main (fetch first)):
+
+# Because origin/main is now at B instead of A, Job 2 cannot push C directly.
+
+# Loop catches the failed push, sleeps 3 seconds, and runs git pull --rebase origin main on iteration 2.
+
+# What git pull --rebase origin main does inside Job 2:
+
+# Fetches B: Git downloads commit B (cart: "1.0.1") from origin/main.
+
+# Temporarily lifts C: Git rewinds Job 2's local branch back to A and holds commit C aside.
+
+# Moves branch tip to B: Job 2's local main now matches origin/main (B).
+
+# Replays C on top of B (C'): Git applies the diff of C (catalog: "1.0.2") onto B (cart: "1.0.1"). Because cart and catalog are on separate lines in values.yaml, Git merges the hunk cleanly with no conflict and creates a new commit C'.
+
+# Job 2 pushes C' (A -> B -> C'):
+
+# git push origin HEAD:main succeeds. Remote origin/main now has a straight, linear history with both updates:
+
+ 
+# services:
+#   cart:
+#     imageTag: "1.0.1"
+#   catalog:
+#     imageTag: "1.0.2"
+
+
+# Why rewind main back to A?
+# Before B arrived, Job 2's branch looked like A -> C, while origin/main looked like A -> B. If Git simply moved main forward to B without saving C first, C would be detached and left behind. Setting C aside saves the patch (catalog: "1.0.2") so Git can move main cleanly from A to B.
+
+# Why C is "temporary" (C becomes C'):
+
+# Old C: Parent is A (cart: "1.0.0", catalog: "1.0.0"). Its snapshot only has catalog: "1.0.2"—it does not know about cart: "1.0.1".
+
+# New C': Once main is at B (cart: "1.0.1"), Git takes the diff from C (+ catalog: "1.0.2") and applies it onto B. That produces a brand-new commit C' whose parent is B and whose snapshot contains both cart: "1.0.1" and catalog: "1.0.2".
+
+# Once C' is created and main points to C', the original C is no longer referenced by any branch and eventually gets cleaned up by Git garbage collection.
+
+# Visual Comparison
+# Before git pull --rebase:
+
+# Plaintext
+# origin/main:  A --- B   (cart: 1.0.1)
+#                \
+# local main:     C       (catalog: 1.0.2 — still thinks cart is 1.0.0)
+# During rebase (branch moved to B, patch from C held aside):
+
+# Plaintext
+# origin/main & local main:  A --- B   [patch from C waiting to replay]
+# After rebase (C replayed onto B as C'):
+
+# Plaintext
+# local main:  A --- B --- C'   (cart: 1.0.1 AND catalog: 1.0.2)
+# If Git didn't lift C and replay its diff onto B, pushing C directly would overwrite B and wipe out cart: "1.0.1".
+
+
+
+
+
+
+parameters:
+  - name: serviceName
+    type: string
+  - name: imageTag
+    type: string
+  - name: gitOpsRepoUrl
+    type: string
+    default: 'dev.azure.com/my-learning2026/DevOpsLearning/_git/retail-gitops'
+  - name: gitOpsBranch
+    type: string
+    default: 'main'
+  - name: valuesFile
+    type: string
+    default: 'apps/retail-store/values.yaml'
+
+jobs:
+  - job: UpdateGitOpsTag
+    displayName: 'Update GitOps imageTag (${{ parameters.serviceName }})'
+    steps:
+    # Skips checking out the pipeline's own repository so the step can clone the separate GitOps
+    # repository cleanly into gitops-repo
+    # set -euo pipefail: Stops the script immediately on any command error, unset variable, or failed pipe command.
+    # yq -i: Edits valuesFile in place to set .services.<serviceName>.imageTag to <imageTag>.
+    # git status --porcelain: Exits 0 without committing if valuesFile did not change (for example, if imageTag already matches).
+    # Pulls with rebase (git pull --rebase origin <branch>) and pushes HEAD to <branch> up to three
+    # times with a 3-second pause to handle concurrent pushes/race conditions.
+
+    # Why Use Rebase Instead of Merge?
+    # A merge (git pull without --rebase) adds an extra merge commit whenever someone else pushed while
+    # job was running. A rebase places your chore(<serviceName>): bump imageTag... commit directly on 
+    # top of the latest main.
+    # GitOps repositories (retail-gitops) often receive frequent automated image-tag bumps across
+    # services. Rebasing avoids cluttering git log with dozens of automatic merge commits.
+    # When two pipelines race to update apps/retail-store/values.yaml, the second push is rejected
+    # because the remote branch moved ahead. git pull --rebase fetches the new remote commit, 
+    # puts your imageTag bump on top of it, and lets git push succeed—assuming both runs did not edit the exact same line in a conflicting way.
+      - checkout: none
+      - bash: |
+          set -euo pipefail
+          git clone --branch "${{ parameters.gitOpsBranch }}" \
+            "https://git:${PAT_TOKEN}@${{ parameters.gitOpsRepoUrl }}" gitops-repo
+          cd gitops-repo
+
+          yq -i ".services.${{ parameters.serviceName }}.imageTag = \"${{ parameters.imageTag }}\"" \
+            "${{ parameters.valuesFile }}"
+
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "No changes to commit."
+            exit 0
+          fi
+
+          git config user.name "Azure DevOps CI"
+          git config user.email "ci@retail-store.local"
+          git add "${{ parameters.valuesFile }}"
+          git commit -m "chore(${{ parameters.serviceName }}): bump imageTag to ${{ parameters.imageTag }}"
+
+          for attempt in 1 2 3; do
+            git pull --rebase origin "${{ parameters.gitOpsBranch }}"
+            if git push origin "HEAD:${{ parameters.gitOpsBranch }}"; then
+              exit 0
+            fi
+            sleep 3
+          done
+          exit 1
+        env:
+          PAT_TOKEN: $(AZURE_PAT)
+        displayName: 'Bump imageTag in retail-gitops'

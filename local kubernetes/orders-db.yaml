@@ -1,0 +1,32 @@
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: orders-db
+  namespace: retail-store
+  labels:
+    app: orders-db
+spec:
+  instances: 3
+  imageName: ghcr.io/cloudnative-pg/postgresql:16.4
+  imagePullPolicy: IfNotPresent
+  # Reference to the secret containing the superuser credentials for the PostgreSQL cluster (secret generic orders-db-superuser)
+  superuserSecret:
+    name: orders-db-superuser
+  # Automatically create a database and a user for the application
+  bootstrap:
+    initdb:
+      database: orders
+      owner: orders_user
+  # Reference to the secret containing the application user credentials (secret generic orders-db-app)
+  # username="orders_user"
+      secret:
+        name: orders-db-app
+  storage:
+    size: 1Gi
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi

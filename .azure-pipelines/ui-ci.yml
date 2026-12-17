@@ -10,7 +10,7 @@ trigger:
       - .azure-pipelines/ui-ci.yml
 
 pool:
-  vmImage: 'ubuntu-latest'
+  vmImage: 'ubuntu-24.04'
 
 variables:
   # Store maven dependecies so subsequent stage, which is isolated, can interact with it
@@ -278,7 +278,7 @@ stages:
 # =============================================================
 # STAGE 3: Build, Scan & Publish (Runs ONLY on merge/push to dev)
 # =============================================================
-  - stage: BuildAndRelease
+  - stage: BuildAndPush
     displayName: 'Package & Release Container'
     dependsOn: Validate
      # Only run if Stage 1 passes AND the commit is directly on the dev/staging/main branch
@@ -475,3 +475,15 @@ stages:
 # Add your name or your team group in the Approvers field.
 # Uncheck "Allow approvers to approve their own runs" if you want a second pair of eyes, or leave it checked for personal testing.
 # Click Create.Verification: When code merges to main, Stage 6 will automatically transition to "Waiting for approval" and send you an email/UI notification before deploying.
+
+  - stage: UpdateGitOps
+    displayName: 'Update GitOps Manifest'
+    dependsOn: BuildAndPush
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    variables:
+      - group: retail-gitops-secrets
+    jobs:
+      - template: templates/update-gitops-tag.yml
+        parameters:
+          serviceName: '$(IMAGE_REPOSITORY)'
+          imageTag: '$(Build.SourceVersion)'

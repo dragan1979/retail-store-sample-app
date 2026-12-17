@@ -1,0 +1,58 @@
+apiVersion: redis.redis.opstreelabs.in/v1beta2
+# Creates the actual Redis master and replicas—equivalent to the StatefulSet and PersistentVolumeClaims in 
+# MariaDB manifest
+kind: RedisReplication
+metadata:
+# the operator prefixes pods (checkout-redis-0, -1, -2) and services 
+# (checkout-redis-master, checkout-redis-replica, checkout-redis-headless) with this name
+  name: checkout-redis
+  namespace: retail-store
+  labels:
+    app: checkout-redis
+spec:
+  clusterSize: 3
+  kubernetesConfig:
+    image: quay.io/opstree/redis:v8.6.1
+    imagePullPolicy: IfNotPresent
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 250m
+        memory: 128Mi
+  storage:
+    volumeClaimTemplate:
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: 1Gi
+---
+# RedisSentinel (The Failover Watchers)
+# Because Redis data nodes do not elect a new master on their own, this second resource replaces the
+# galera.primary.autoFailover: true logic from MariaDB YAML:
+apiVersion: redis.redis.opstreelabs.in/v1beta2
+kind: RedisSentinel
+metadata:
+  name: checkout-redis-sentinel
+  namespace: retail-store
+  labels:
+    app: checkout-redis-sentinel
+spec:
+  clusterSize: 3
+# Links this Sentinel group to the checkout-redis RedisReplication resource above so Sentinel knows which
+# pods to monitor and update.
+  redisSentinelConfig:
+    redisReplicationName: checkout-redis
+  kubernetesConfig:
+    image: quay.io/opstree/redis-sentinel:v8.2.3
+    imagePullPolicy: IfNotPresent
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 100m
+        memory: 128Mi

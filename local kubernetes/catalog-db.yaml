@@ -1,0 +1,77 @@
+# This MariaDB manifest instructs the MariaDB Operator to provision a 3-node primary-replica MariaDB cluster
+# named catalog-db with persistent storage and automatic primary failover.
+
+
+apiVersion: k8s.mariadb.com/v1alpha1
+kind: MariaDB
+metadata:
+  name: catalog-db
+  namespace: retail-store
+  labels:
+    app: catalog-db
+spec:
+  image: mariadb:11.4
+  imagePullPolicy: IfNotPresent
+  rootPasswordSecretKeyRef:
+    name: catalog-db-credentials
+    key: mysql-root-password
+# Creates a 3-pod StatefulSet (1 primary + 2 replicas) so majority quorum is preserved if one node fails.
+  replicas: 3
+# Provisions a dedicated 1Gi PersistentVolumeClaim per pod (catalog-db-0, catalog-db-1, catalog-db-2) using cluster's default StorageClass so data persists across pod restarts.
+  storage:
+    size: 1Gi
+# The galera block switches catalog-db from asynchronous/semi-sync replication to synchronous multi-node clustering.
+  galera:
+    enabled: true
+    #  Sets the SST (Snapshot State Transfer) to mariabackup (non-blocking physical backup), which is faster and safer than mysqldump or rsync when syncing larger databases.
+    sst: mariabackup
+    # Designates catalog-db-0 as the preferred primary pod (catalog-db-primary Service routes writes to this pod) to avoid Galera write-set certification deadlocks that happen when apps write concurrently to multiple Galera nodes.
+    primary:
+      podIndex: 0
+    # Tells the operator to automatically update podIndex and repoint catalog-db-primary to a healthy node (catalog-db-1 or catalog-db-2) if the active primary fails.
+      autoFailover: true
+---
+# Because catalog expects catalogdb and catalog_user to exist already, create them declaratively
+# in retail-store using MariaDB Operator custom resources (Database, User, Grant):
+
+apiVersion: k8s.mariadb.com/v1alpha1
+kind: Database
+metadata:
+  name: catalogdb
+  namespace: retail-store
+spec:
+  mariaDbRef:
+    name: catalog-db
+  name: catalogdb
+  characterSet: utf8mb4
+  collate: utf8mb4_general_ci
+---
+apiVersion: k8s.mariadb.com/v1alpha1
+kind: User
+metadata:
+  name: catalog-user
+  namespace: retail-store
+spec:
+  mariaDbRef:
+    name: catalog-db
+  name: catalog_user
+  passwordSecretKeyRef:
+    name: catalog-db-credentials
+    key: catalog-db-password
+  host: "%"
+---
+apiVersion: k8s.mariadb.com/v1alpha1
+kind: Grant
+metadata:
+  name: catalog-user-grant
+  namespace: retail-store
+spec:
+  mariaDbRef:
+    name: catalog-db
+  privileges:
+    - "ALL PRIVILEGES"
+  database: catalogdb
+  table: "*"
+  username: catalog_user
+  host: "%"
+  grantOption: false

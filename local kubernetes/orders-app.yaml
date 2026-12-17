@@ -1,0 +1,113 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orders
+  namespace: retail-store
+  labels:
+    app: orders
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: orders
+  template:
+    metadata:
+      labels:
+        app: orders
+    spec:
+      initContainers:
+        - name: wait-for-orders-db
+          image: postgres:16-alpine
+          imagePullPolicy: IfNotPresent
+          command:
+            - sh
+            - -c
+            - |
+              until pg_isready -h orders-db-rw -p 5432 -d orders -U orders_user; do
+                echo "Waiting for orders-db-rw:5432 (orders) to accept connections..."
+                sleep 2
+              done
+              echo "orders-db-rw:5432 is healthy and ready."
+      containers:
+        - name: orders
+          image: retail-orders-service:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            # Only if there is file application-prod.yml
+            - name: SPRING_PROFILES_ACTIVE
+              value: "prod"
+            - name: RETAIL_ORDERS_PERSISTENCE_PROVIDER
+              value: "postgres"
+             # output of: kubectl get endpoints -n retail-store (need to get primary endpoint of orders-db-rw)
+            - name: RETAIL_ORDERS_PERSISTENCE_ENDPOINT
+              value: "orders-db-rw:5432"
+            - name: RETAIL_ORDERS_PERSISTENCE_NAME
+              value: "orders"
+            - name: RETAIL_ORDERS_PERSISTENCE_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: orders-db-app
+                  key: username 
+            - name: RETAIL_ORDERS_PERSISTENCE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: orders-db-app
+                  key: password
+            - name: RETAIL_ORDERS_MESSAGING_PROVIDER
+              value: "rabbitmq"
+            - name: RETAIL_ORDERS_MESSAGING_RABBITMQ_ADDRESSES
+              value: "rabbitmq:5672"
+            - name: RETAIL_ORDERS_MESSAGING_RABBITMQ_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: rabbitmq-custom-credentials
+                  key: username
+            - name: RETAIL_ORDERS_MESSAGING_RABBITMQ_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: rabbitmq-custom-credentials
+                  key: password
+            - name: JAVA_TOOL_OPTIONS
+              value: "-Djava.io.tmpdir=/tmp"
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: 8080
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: orders
+  namespace: retail-store
+  labels:
+    app: orders
+spec:
+  type: ClusterIP
+  selector:
+    app: orders
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+      protocol: TCP
